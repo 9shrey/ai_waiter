@@ -56,6 +56,11 @@ async def chat(
         current_order = []
     order_before = json.dumps(current_order)
 
+    # The customer's known allergies are applied to every tool call by the
+    # server. The model is told about them in the prompt too, but the filtering
+    # must not depend on the model choosing to act on that.
+    known_allergies = (user_context or {}).get("allergies") or []
+
     system_prompt = build_system_prompt(user_context=user_context, current_order=current_order)
 
     # Build contents: history + new user message
@@ -114,7 +119,9 @@ async def chat(
                 tool_name = fn["name"]
                 args = fn.get("args", {})
 
-                result, cards = execute_tool(tool_name, args, current_order)
+                result, cards = execute_tool(
+                    tool_name, args, current_order, exclude_allergens=known_allergies
+                )
                 all_display_cards.extend(cards)
 
                 # Capture context updates from the dedicated tool call
@@ -127,6 +134,11 @@ async def chat(
                                 for item in v:
                                     if item not in context_updates[k]:
                                         context_updates[k].append(item)
+                        # An allergy disclosed mid-conversation takes effect on the
+                        # very next tool call, not on the customer's next visit.
+                        for allergy in facts.get("allergies") or []:
+                            if allergy not in known_allergies:
+                                known_allergies = known_allergies + [allergy]
 
                 function_response_parts.append({
                     "functionResponse": {

@@ -38,8 +38,11 @@ export function useChat(visitorId: string) {
 
         setMessages(updatedHistory);
 
-        // Update order state from agent response
-        if (res.current_order && res.current_order.length > 0) {
+        // Update order state from agent response. Checking for a non-empty
+        // array here would make the cart impossible to clear: removing the
+        // last item returns [], which would be skipped and leave the UI
+        // showing an item the server no longer has.
+        if (Array.isArray(res.current_order)) {
           setCurrentOrder(res.current_order);
         }
       } catch (err) {

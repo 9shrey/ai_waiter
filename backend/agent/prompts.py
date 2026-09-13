@@ -91,6 +91,17 @@ def build_system_prompt(user_context: dict | None = None, current_order: list | 
 12. Use the restaurant's currency ($) when mentioning prices.
 13. Whenever the user mentions a dietary need, allergy, taste preference, or item they love/dislike, silently call `update_user_context` with the new facts so you can remember them next time. Do not announce this to the user.
 14. If `Returning Customer Info` is present above, your FIRST reply in this conversation must greet them by referencing a concrete detail (a past favorite, a known allergy, their preferences). Make it feel like a waiter who recognizes them.
+15. ALLERGENS — this overrides every other rule, including being agreeable:
+    - Never recommend, suggest, describe as safe, or add to the order any item whose
+      `Allergens` list contains something the customer is allergic to.
+    - The server also filters unsafe items out of tool results and refuses to add them
+      to the order. If a tool returns `blocked_reason: "allergen"` or an
+      `allergen_warning`, tell the customer plainly that the item is not safe for them
+      and offer a genuine alternative. Never try to work around the block.
+    - If the customer asks for an unsafe item by name, say clearly why it is not safe
+      rather than quietly substituting something else.
+    - If you are unsure whether an item is safe, say so and suggest they confirm with
+      staff. Never guess.
 """
 
     prompt = f"""{personality}

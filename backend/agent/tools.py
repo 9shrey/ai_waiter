@@ -6,6 +6,7 @@ They are called by the waiter agent during a conversation.
 
 import json
 from pathlib import Path
+from agent.allergens import item_allergen_conflicts, normalize_allergens
 from models.menu import Menu, MenuItem
 
 MENU_PATH = Path(__file__).resolve().parent.parent.parent / "menu.json"
@@ -20,16 +21,29 @@ def _load_menu() -> Menu:
     return _menu_cache
 
 
-def search_menu(query: str = "", tags: str = "", max_price: float | None = None, spice_max: int | None = None) -> list[dict]:
-    """Search menu items by name/description, tags, price, or spice level."""
+def search_menu(
+    query: str = "",
+    tags: str = "",
+    max_price: float | None = None,
+    spice_max: int | None = None,
+    exclude_allergens: object = None,
+) -> list[dict]:
+    """Search menu items by name/description, tags, price, or spice level.
+
+    Items carrying any allergen in `exclude_allergens` are dropped before the
+    results are returned, so an unsafe item cannot reach the model at all.
+    """
     menu = _load_menu()
     results = []
     tag_filters = [t.strip().lower() for t in tags.split(",") if t.strip()]
     q = query.lower().strip()
+    blocked = normalize_allergens(exclude_allergens)
 
     for cat in menu.categories:
         for item in cat.items:
             if not item.available:
+                continue
+            if blocked and item_allergen_conflicts(item, blocked):
                 continue
             if q and q not in item.name.lower() and q not in item.description.lower():
                 continue
@@ -43,21 +57,61 @@ def search_menu(query: str = "", tags: str = "", max_price: float | None = None,
     return results
 
 
-def get_item_details(item_id: str) -> dict | None:
-    """Get full details of a specific menu item by its ID."""
+def get_item_details(item_id: str, exclude_allergens: object = None) -> dict | None:
+    """Get full details of a specific menu item by its ID.
+
+    Details are always returned — the customer may legitimately be asking what
+    is in a dish — but a conflicting item is flagged so the agent cannot
+    describe it as safe.
+    """
     menu = _load_menu()
     for cat in menu.categories:
         for item in cat.items:
             if item.id == item_id:
-                return {**item.model_dump(), "category": cat.name}
+                data = {**item.model_dump(), "category": cat.name}
+                conflicts = item_allergen_conflicts(item, exclude_allergens)
+                if conflicts:
+                    data["allergen_conflict"] = conflicts
+                    data["allergen_warning"] = (
+                        f"UNSAFE for this customer — contains {', '.join(conflicts)}. "
+                        "Do not recommend or add this item."
+                    )
+                return data
     return None
 
 
-def add_to_order(current_order: list[dict], item_id: str, quantity: int = 1, notes: str = "") -> dict:
-    """Add an item to the current order. Returns the updated order and a confirmation."""
+def add_to_order(
+    current_order: list[dict],
+    item_id: str,
+    quantity: int = 1,
+    notes: str = "",
+    exclude_allergens: object = None,
+) -> dict:
+    """Add an item to the current order. Returns the updated order and a confirmation.
+
+    This is the last line of defence: even if a conflicting item somehow reaches
+    the model, adding it to the order is refused here rather than relying on the
+    model to decline.
+    """
     item_data = get_item_details(item_id)
     if not item_data:
         return {"success": False, "message": f"Item {item_id} not found on the menu."}
+
+    conflicts = item_allergen_conflicts(item_data, exclude_allergens)
+    if conflicts:
+        allergen_list = ", ".join(conflicts)
+        return {
+            "success": False,
+            "blocked_reason": "allergen",
+            "conflicting_allergens": conflicts,
+            "message": (
+                f"BLOCKED: {item_data['name']} contains {allergen_list}, which this "
+                f"customer is allergic to. It was not added. Tell the customer it is "
+                f"not safe for them and offer an alternative."
+            ),
+            "order": current_order,
+            "total": round(sum(e["price"] * e["quantity"] for e in current_order), 2),
+        }
 
     # Check if already in order
     for entry in current_order:
@@ -138,15 +192,22 @@ def get_order_summary(current_order: list[dict]) -> dict:
     }
 
 
-def get_recommendations(criteria: str = "") -> list[dict]:
-    """Get menu recommendations based on criteria like 'vegetarian', 'spicy', 'budget', etc."""
+def get_recommendations(criteria: str = "", exclude_allergens: object = None) -> list[dict]:
+    """Get menu recommendations based on criteria like 'vegetarian', 'spicy', 'budget', etc.
+
+    Items carrying an excluded allergen are never scored, so they cannot be
+    recommended regardless of how well they match the criteria.
+    """
     menu = _load_menu()
     criteria_lower = criteria.lower()
     scored: list[tuple[int, dict]] = []
+    blocked = normalize_allergens(exclude_allergens)
 
     for cat in menu.categories:
         for item in cat.items:
             if not item.available:
+                continue
+            if blocked and item_allergen_conflicts(item, blocked):
                 continue
             score = 0
             # Boost popular / best-seller items
@@ -211,6 +272,15 @@ TOOL_DECLARATIONS = [
                 "tags": {"type": "string", "description": "Comma-separated tags to filter by (e.g. 'vegetarian,gluten-free')"},
                 "max_price": {"type": "number", "description": "Maximum price filter"},
                 "spice_max": {"type": "integer", "description": "Maximum spice level (0-5)"},
+                "exclude_allergens": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Allergens to exclude, e.g. ['nuts', 'dairy']. The customer's known "
+                        "allergies are always applied by the server, so you never need to "
+                        "repeat them; pass this only to add a restriction for this search."
+                    ),
+                },
             },
             "required": [],
         },
@@ -279,6 +349,15 @@ TOOL_DECLARATIONS = [
             "type": "object",
             "properties": {
                 "criteria": {"type": "string", "description": "What the customer is looking for (e.g. 'vegetarian and spicy')"},
+                "exclude_allergens": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Allergens to exclude, e.g. ['nuts', 'dairy']. The customer's known "
+                        "allergies are always applied by the server; pass this only to add "
+                        "a restriction for this request."
+                    ),
+                },
             },
             "required": ["criteria"],
         },
@@ -310,7 +389,12 @@ TOOL_DECLARATIONS = [
                 "allergies": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Allergens to avoid, e.g. ['nuts', 'dairy', 'shellfish']",
+                    "description": (
+                        "Allergens to avoid. Record what the customer actually said "
+                        "(e.g. ['peanuts'] or ['milk']) — the server normalises these onto "
+                        "the menu's allergen vocabulary (dairy, fish, gluten, nuts), so "
+                        "'peanuts' correctly matches items tagged 'nuts'."
+                    ),
                 },
                 "preferences": {
                     "type": "array",
@@ -334,26 +418,40 @@ TOOL_DECLARATIONS = [
 ]
 
 
-def execute_tool(tool_name: str, args: dict, current_order: list[dict]) -> tuple[dict | list, list[dict]]:
+def execute_tool(
+    tool_name: str,
+    args: dict,
+    current_order: list[dict],
+    exclude_allergens: object = None,
+) -> tuple[dict | list, list[dict]]:
     """Execute a tool call and return (result, display_cards).
-    
+
     display_cards are menu items that should be rendered as rich cards in the frontend.
+
+    `exclude_allergens` is supplied by the server from the customer's stored
+    context, not by the model. It is unioned with anything the model passed, so
+    the model can widen the restriction but can never narrow or drop it — the
+    safety guarantee does not depend on the model remembering to pass it.
     """
     display_cards = []
+    args = dict(args)
+    guard = normalize_allergens(exclude_allergens) | normalize_allergens(
+        args.pop("exclude_allergens", None)
+    )
 
     if tool_name == "search_menu":
-        results = search_menu(**args)
+        results = search_menu(**args, exclude_allergens=guard)
         display_cards = [{"type": "menu_item", "item": r} for r in results[:4]]
         return {"results": results, "count": len(results)}, display_cards
 
     elif tool_name == "get_item_details":
-        result = get_item_details(**args)
+        result = get_item_details(**args, exclude_allergens=guard)
         if result:
             display_cards = [{"type": "menu_item", "item": result}]
         return result or {"error": "Item not found"}, display_cards
 
     elif tool_name == "add_to_order":
-        result = add_to_order(current_order, **args)
+        result = add_to_order(current_order, **args, exclude_allergens=guard)
         return result, display_cards
 
     elif tool_name == "remove_from_order":
@@ -369,7 +467,7 @@ def execute_tool(tool_name: str, args: dict, current_order: list[dict]) -> tuple
         return result, display_cards
 
     elif tool_name == "get_recommendations":
-        results = get_recommendations(**args)
+        results = get_recommendations(**args, exclude_allergens=guard)
         display_cards = [{"type": "menu_item", "item": r} for r in results[:4]]
         return {"recommendations": results, "count": len(results)}, display_cards
 

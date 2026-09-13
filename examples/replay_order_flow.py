@@ -7,12 +7,16 @@ allergy-aware recommendations, cart state, and WhatsApp checkout payloads.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results"
+
+sys.path.insert(0, str(ROOT / "backend"))
+from agent.allergens import item_allergen_conflicts  # noqa: E402
 
 
 def load_json(path: Path) -> dict:
@@ -36,10 +40,17 @@ def main() -> None:
     items = flatten_menu(menu)
 
     vegetarian = [item for item in items if "vegetarian" in item.get("tags", []) and item.get("available", True)]
-    peanut_safe = [item for item in vegetarian if "peanuts" not in item.get("allergens", [])]
-    selected = peanut_safe[:2]
-    if not selected:
-        raise SystemExit("sample menu did not contain two vegetarian peanut-safe items")
+
+    # A customer saying "peanuts" has to be matched against the menu's own
+    # allergen vocabulary, which tags these items "nuts". Comparing the raw
+    # strings makes this filter a no-op that silently passes every item through.
+    nut_safe = [item for item in vegetarian if not item_allergen_conflicts(item, ["peanuts"])]
+    removed = len(vegetarian) - len(nut_safe)
+    print(f"vegetarian items: {len(vegetarian)} -> nut-safe: {len(nut_safe)} ({removed} excluded)")
+
+    selected = nut_safe[:2]
+    if len(selected) < 2:
+        raise SystemExit("sample menu did not contain two vegetarian nut-safe items")
 
     cart = [
         {

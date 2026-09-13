@@ -29,6 +29,25 @@ Built as a **demo-ready MVP** to pitch restaurant owners.
   > *"Welcome back! Last time you loved the Paneer Tikka. Want that again?"*
   > *"I remember you're allergic to peanuts — I'll keep those out."*
 
+### 🚫 Allergen Enforcement
+Allergen safety is enforced in code, not by asking the model nicely:
+
+- **Free-text allergies are normalised** onto the menu's vocabulary. A customer saying
+  "peanuts", "milk" or "coeliac" is matched against items tagged `nuts`, `dairy`, `gluten`.
+  Comparing the raw strings makes the filter a silent no-op that passes everything through.
+- **Unsafe items are filtered out of tool results**, so `search_menu` and
+  `get_recommendations` cannot surface a conflicting dish to the model at all.
+- **`add_to_order` refuses the item** as a last line of defence, rather than relying on
+  the model to decline.
+- **The server applies the customer's stored allergies to every tool call.** The model
+  may widen the restriction but can never narrow or drop it, so the guarantee does not
+  depend on the model remembering to pass an argument.
+- `get_item_details` still returns full details — a customer may legitimately be asking
+  what is in a dish — but flags the conflict so it cannot be described as safe.
+
+Covered by tests in `backend/tests/`. Every enforcement test fails if the filter is
+removed (verified by mutation), so the suite cannot pass vacuously.
+
 ### 📋 Smart Menu Browsing
 - Visual menu page with categorized grid layout
 - Each item has an **"Ask the waiter"** button that opens the chat pre-filled with a question about that dish
@@ -213,8 +232,17 @@ Each menu item supports rich metadata for intelligent recommendations:
 ## Limitations
 
 - No payments, POS integration, table management, or kitchen display integration.
-- Visitor identity is localStorage-based and anonymous; there is no account system.
-- Allergy and dietary recommendations must be verified by restaurant staff before real-world use.
+- Visitor identity is localStorage-based and anonymous; there is no account system. Because
+  the visitor ID is client-generated and unauthenticated, a guessed or reused ID reads back
+  that visitor's stored profile. Do not treat stored allergies as a security boundary.
+- Allergen filtering is only as good as the `allergens` data in `menu.json`. The system
+  enforces what the menu declares; it cannot detect an allergen nobody tagged, and it does
+  not model cross-contamination in the kitchen. Real-world use still requires staff
+  verification.
+- The cart is client-supplied on each request and prices are not re-validated server-side
+  at checkout, so the WhatsApp total is tamper-able.
+- `get_recommendations` scores `popular`/`best-seller` unconditionally, so its top-5 output
+  is largely insensitive to the criteria passed.
 - WhatsApp checkout is a handoff, not a confirmed order lifecycle with payment and fulfillment state.
 - Gemini output quality depends on prompt and menu data quality; fallback behavior should be tightened before production.
 
