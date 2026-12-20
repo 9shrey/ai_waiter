@@ -7,7 +7,6 @@ recorded allergy cannot be shown, recommended, or sold a dish containing it.
 import json
 from pathlib import Path
 
-import pytest
 
 from agent.allergens import item_allergen_conflicts
 from agent.tools import (

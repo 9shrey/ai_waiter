@@ -7,7 +7,7 @@ They are called by the waiter agent during a conversation.
 import json
 from pathlib import Path
 from agent.allergens import item_allergen_conflicts, normalize_allergens
-from models.menu import Menu, MenuItem
+from models.menu import Menu
 
 MENU_PATH = Path(__file__).resolve().parent.parent.parent / "menu.json"
 _menu_cache: Menu | None = None
